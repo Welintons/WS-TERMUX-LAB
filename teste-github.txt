@@ -1,0 +1,1 @@
+Termux conectado ao GitHub com sucesso!
