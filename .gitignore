@@ -1,5 +1,4 @@
-relatorios/*.csv
-relatorios/*.json
-__pycache__/
-*.pyc
-.env
+data/
+*.db
+*.log
+config.conf

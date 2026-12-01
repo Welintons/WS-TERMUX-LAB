@@ -1,0 +1,8 @@
+ip,porta,servico,status,vulnerabilidade_confirmada
+192.168.18.1,53,domain,OK,False
+192.168.18.1,80,http,OK,False
+192.168.18.50,5555,ADB,ATENCAO,False
+192.168.18.50,8008,desconhecido,OK,False
+192.168.18.50,8009,desconhecido,OK,False
+192.168.18.50,8443,desconhecido,OK,False
+192.168.18.50,9000,desconhecido,OK,False
