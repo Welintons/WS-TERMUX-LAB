@@ -3,16 +3,17 @@
 import sys
 import subprocess
 import importlib.util
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
 
 if importlib.util.find_spec("requests") is None:
     print("[+] Instalando biblioteca requests...")
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "requests"])
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "install", "requests"
+    ])
 
 import requests
-import xml.etree.ElementTree as ET
-from urllib.parse import urlsplit
 
-CAMERAS = ["192.168.1.3", "192.168.1.135"]
 PORT = 8899
 ENDPOINT = "/onvif/media_service"
 TIMEOUT = 8
@@ -35,13 +36,10 @@ SOAP = """<?xml version="1.0" encoding="UTF-8"?>
 </soap:Envelope>
 """
 
-def testar(ip):
-    url = f"http://{ip}:{PORT}{ENDPOINT}"
+def get_stream_uri(ip, port=PORT):
+    url = f"http://{ip}:{port}{ENDPOINT}"
 
-    print("\n" + "=" * 45)
-    print("ANALISANDO:", ip)
-    print("ENDPOINT:", url)
-    print("=" * 45)
+    print("\n[ONVIF] Consultando:", url)
 
     try:
         resposta = requests.post(
@@ -53,11 +51,11 @@ def testar(ip):
             timeout=TIMEOUT
         )
 
-        print("HTTP:", resposta.status_code)
+        print("[ONVIF] HTTP:", resposta.status_code)
 
         if resposta.status_code != 200:
-            print("Resposta:", resposta.text[:600])
-            return
+            print("[ONVIF] Resposta:", resposta.text[:400])
+            return None
 
         raiz = ET.fromstring(resposta.content)
         uri = None
@@ -68,39 +66,47 @@ def testar(ip):
                 break
 
         if not uri:
-            print("URI RTSP não encontrada.")
-            print(resposta.text[:600])
-            return
+            print("[ONVIF] URI RTSP não encontrada.")
+            print(resposta.text[:400])
+            return None
 
         partes = urlsplit(uri)
 
-        print("\nURI RTSP:", uri)
-        print("Protocolo:", partes.scheme)
-        print("Host:", partes.hostname)
-        print("Porta:", partes.port or 554)
-        print("Caminho:", partes.path)
+        print("[ONVIF] URI RTSP encontrada!")
+        print("[ONVIF] Protocolo:", partes.scheme)
+        print("[ONVIF] Host:", partes.hostname)
+        print("[ONVIF] Porta:", partes.port or 554)
+        print("[ONVIF] Caminho:", partes.path)
 
         if partes.username or partes.password:
-            print("A URI contém informações de autenticação.")
+            print("[ONVIF] URI contém informações de autenticação.")
         else:
-            print("A URI não contém credenciais.")
+            print("[ONVIF] URI sem credenciais.")
+
+        return uri
 
     except requests.exceptions.Timeout:
-        print("ERRO: tempo esgotado.")
-
+        print("[ONVIF] Tempo esgotado.")
     except requests.exceptions.ConnectionError:
-        print("ERRO: conexão recusada ou indisponível.")
-
+        print("[ONVIF] Conexão recusada ou indisponível.")
     except ET.ParseError:
-        print("ERRO: resposta XML inválida.")
-
+        print("[ONVIF] Resposta XML inválida.")
     except Exception as erro:
-        print("ERRO:", erro)
+        print("[ONVIF] ERRO:", erro)
+
+    return None
+
+
+def testar(ip):
+    return get_stream_uri(ip)
 
 
 if __name__ == "__main__":
+    cameras = sys.argv[1:] or ["192.168.1.3", "192.168.1.135"]
+
     print("WS ICSEE LAB - TESTE ONVIF")
-    for camera in CAMERAS:
-        testar(camera)
+
+    for camera in cameras:
+        get_stream_uri(camera)
 
     print("\nANÁLISE FINALIZADA.")
