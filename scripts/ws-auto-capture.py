@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+
+import os
+import re
+import json
+import socket
+import ipaddress
+import subprocess
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+BASE = os.path.expanduser("~/WS-TERMUX-LAB")
+PORTS = [5555, 554, 8554]
+TIMEOUT = 0.6
+
+def documents_dir():
+    path = os.path.expanduser("~/storage/shared/Documents")
+    if os.path.isdir(path):
+        return os.path.join(path, "WS-CAPTURES")
+
+    print("\n[AVISO] Armazenamento compartilhado não configurado.")
+    print("Execute no Termux: termux-setup-storage")
+    return os.path.join(BASE, "capture", "WS-CAPTURES")
+
+OUT = documents_dir()
+os.makedirs(OUT, exist_ok=True)
+
+def run(args, timeout=15):
+    try:
+        return subprocess.run(
+            args, capture_output=True, text=True,
+            timeout=timeout
+        )
+    except Exception:
+        return None
+
+def get_network():
+    result = run(["ip", "-o", "-4", "addr", "show"])
+    if not result:
+        return None, None
+
+    for line in result.stdout.splitlines():
+        if " lo " in line:
+            continue
+
+        match = re.search(r"inet ([0-9.]+/\d+)", line)
+        if not match:
+            continue
+
+        interface = ipaddress.ip_interface(match.group(1))
+        network = interface.network
+
+        if not interface.ip.is_private:
+            continue
+
+        # Limita a descoberta a no máximo 254 endereços.
+        if network.prefixlen < 24:
+            network = ipaddress.ip_network(
+                f"{interface.ip}/24", strict=False
+            )
+
+        return str(interface.ip), network
+
+    return None, None
+
+def check_port(ip, port):
+    try:
+        with socket.create_connection((str(ip), port), TIMEOUT):
+            return port
+    except OSError:
+        return None
+
+def scan_host(ip):
+    found = []
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(check_port, ip, port)
+            for port in PORTS
+        ]
+        for future in as_completed(futures):
+            port = future.result()
+            if port:
+                found.append(port)
+
+    if found:
+        try:
+            hostname = socket.gethostbyaddr(str(ip))[0]
+        except Exception:
+            hostname = "Desconhecido"
+
+        return {
+            "ip": str(ip),
+            "hostname": hostname,
+            "ports": sorted(found)
+        }
+
+    return None
+
+def discover():
+    local_ip, network = get_network()
+
+    if not network:
+        print("[ERRO] Não consegui identificar a rede local.")
+        return []
+
+    print(f"\n[REDE] Interface IP: {local_ip}")
+    print(f"[REDE] Faixa: {network}")
+    print("[SCAN] Verificando portas ADB e RTSP...")
+
+    devices = []
+
+    with ThreadPoolExecutor(max_workers=48) as pool:
+        futures = {
+            pool.submit(scan_host, ip): ip
+            for ip in network.hosts()
+            if str(ip) != local_ip
+        }
+
+        total = len(futures)
+        done = 0
+
+        for future in as_completed(futures):
+            done += 1
+            result = future.result()
+
+            if result:
+                devices.append(result)
+                print(
+                    f"[ENCONTRADO] {result['ip']} "
+                    f"| Portas: {result['ports']} "
+                    f"| {result['hostname']}"
+                )
+
+    print(f"\n[SCAN] Finalizado. {len(devices)} dispositivo(s).")
+    return devices
+
+def adb_capture(device):
+    ip = device["ip"]
+    serial = f"{ip}:5555"
+
+    if not shutil_which("adb"):
+        print("[ADB] Comando adb não encontrado.")
+        return None
+
+    print(f"\n[ADB] Tentando conexão com {serial}")
+    result = run(["adb", "connect", serial], timeout=12)
+
+    if not result:
+        print("[ADB] Falha na conexão.")
+        return None
+
+    print(result.stdout.strip())
+
+    status = run(["adb", "devices"])
+    if not status or not any(
+        line.startswith(serial) and "\tdevice" in line
+        for line in status.stdout.splitlines()
+    ):
+        print("[ADB] Dispositivo não autorizado ou indisponível.")
+        return None
+
+    filename = f"TV_{ip}_{stamp()}.png"
+    path = os.path.join(OUT, filename)
+
+    try:
+        with open(path, "wb") as image:
+            capture = subprocess.run(
+                ["adb", "-s", serial, "exec-out", "screencap", "-p"],
+                stdout=image,
+                stderr=subprocess.DEVNULL,
+                timeout=20
+            )
+
+        if capture.returncode == 0 and os.path.getsize(path) > 100:
+            print(f"[CAPTURA] Salva: {path}")
+            return path
+
+        os.remove(path)
+
+    except Exception as error:
+        print("[ADB] Erro na captura:", error)
+
+    return None
+
+def shutil_which(command):
+    from shutil import which
+    return which(command)
+
+def stamp():
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+def rtsp_capture(device, port):
+    ip = device["ip"]
+
+    print(f"\n[RTSP] Serviço encontrado em {ip}:{port}")
+    url = input(
+        "Cole a URL RTSP completa (Enter para ignorar): "
+    ).strip()
+
+    if not url:
+        return None
+
+    if not url.lower().startswith("rtsp://"):
+        print("[RTSP] URL inválida.")
+        return None
+
+    if not shutil_which("ffmpeg"):
+        print("[RTSP] FFmpeg não encontrado.")
+        return None
+
+    filename = f"CAM_{ip}_{stamp()}.jpg"
+    path = os.path.join(OUT, filename)
+
+    print("[RTSP] Tentando capturar um frame...")
+
+    result = run([
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-rtsp_transport", "tcp",
+        "-i", url,
+        "-frames:v", "1",
+        "-q:v", "2",
+        "-y", path
+    ], timeout=30)
+
+    if result and result.returncode == 0:
+        if os.path.isfile(path) and os.path.getsize(path) > 100:
+            print(f"[CAPTURA] Salva: {path}")
+            return path
+
+    if os.path.exists(path):
+        os.remove(path)
+
+    print("[RTSP] Não foi possível obter imagem.")
+    return None
+
+def save_report(devices, captures):
+    report = {
+        "data": datetime.now().isoformat(timespec="seconds"),
+        "dispositivos": devices,
+        "capturas": captures
+    }
+
+    path = os.path.join(OUT, f"RELATORIO_{stamp()}.json")
+
+    with open(path, "w") as file:
+        json.dump(report, file, indent=2, ensure_ascii=False)
+
+    print(f"\n[RELATÓRIO] {path}")
+
+def main():
+    print("""
+========================================
+          WS AUTO CAPTURE
+========================================
+Descoberta ADB e RTSP na rede local
+Capturas salvas em Documentos
+========================================
+""")
+
+    if not shutil_which("adb"):
+        print("[AVISO] ADB não está disponível.")
+    if not shutil_which("ffmpeg"):
+        print("[AVISO] FFmpeg não está disponível.")
+
+    devices = discover()
+
+    if not devices:
+        input("\nNenhum serviço encontrado. ENTER para sair.")
+        return
+
+    captures = []
+
+    for index, device in enumerate(devices, 1):
+        print(
+            f"\n[{index}] {device['ip']} "
+            f"| {device['hostname']} "
+            f"| {device['ports']}"
+        )
+
+        if 5555 in device["ports"]:
+            answer = input("Tentar captura da TV via ADB? (s/N): ")
+            if answer.lower() == "s":
+                result = adb_capture(device)
+                if result:
+                    captures.append(result)
+
+        for port in device["ports"]:
+            if port in (554, 8554):
+                answer = input(
+                    f"Testar câmera RTSP na porta {port}? (s/N): "
+                )
+                if answer.lower() == "s":
+                    result = rtsp_capture(device, port)
+                    if result:
+                        captures.append(result)
+
+    save_report(devices, captures)
+
+    print("\n========================================")
+    print(f"Dispositivos encontrados: {len(devices)}")
+    print(f"Capturas realizadas: {len(captures)}")
+    print(f"Diretório: {OUT}")
+    print("========================================")
+
+if __name__ == "__main__":
+    main()
