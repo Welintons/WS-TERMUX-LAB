@@ -1,1 +1,21 @@
-Termux conectado ao GitHub com sucesso!
+RECEITA: BOLO DE CANECA DE CHOCOLATE
+
+Ingredientes:
+- 1 ovo
+- 4 colheres de sopa de leite
+- 2 colheres de sopa de açúcar
+- 2 colheres de sopa de chocolate em pó
+- 3 colheres de sopa de farinha de trigo
+- 1 colher de sopa de óleo
+- 1/2 colher de chá de fermento
+
+Modo de preparo:
+1. Misture o ovo, o leite, o açúcar e o óleo em uma caneca.
+2. Acrescente o chocolate e a farinha.
+3. Misture até ficar homogêneo.
+4. Adicione o fermento e misture delicadamente.
+5. Leve ao micro-ondas por aproximadamente 1 minuto e 30 segundos.
+6. Espere esfriar um pouco e aproveite!
+
+WS-TERMUX-LAB
+Receita enviada diretamente pelo Termux.
