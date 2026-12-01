@@ -1,3 +1,2 @@
-# WS-TERMUX-LAB-
-
-Laboratório de ferramentas e automações desenvolvido no Termux.
+# WS-TERMUX-LAB
+Laboratório Termux conectado ao GitHub.
