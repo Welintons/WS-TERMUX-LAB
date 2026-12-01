@@ -1,3 +1,123 @@
+
+cd ~/WS-TERMUX-LAB || exit 1
+mkdir -p cameras/modules scripts
+
+cat > cameras/modules/onvif_uri.py <<'PY'
+#!/usr/bin/env python3
+
+import sys
+import subprocess
+import importlib.util
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
+
+if importlib.util.find_spec("requests") is None:
+    print("[+] Instalando biblioteca requests...")
+    subprocess.check_call([
+        sys.executable, "-m", "pip", "install", "requests"
+    ])
+
+import requests
+
+PORT = 8899
+ENDPOINT = "/onvif/media_service"
+TIMEOUT = 8
+
+SOAP = """<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope
+ xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
+ xmlns:trt="http://www.onvif.org/ver10/media/wsdl">
+ <soap:Body>
+  <trt:GetStreamUri>
+   <trt:StreamSetup>
+    <trt:Stream>RTP-Unicast</trt:Stream>
+    <trt:Transport>
+     <trt:Protocol>RTSP</trt:Protocol>
+    </trt:Transport>
+   </trt:StreamSetup>
+   <trt:ProfileToken>000</trt:ProfileToken>
+  </trt:GetStreamUri>
+ </soap:Body>
+</soap:Envelope>
+"""
+
+def get_stream_uri(ip, port=PORT):
+    url = f"http://{ip}:{port}{ENDPOINT}"
+
+    print("\n[ONVIF] Consultando:", url)
+
+    try:
+        resposta = requests.post(
+            url,
+            data=SOAP.encode("utf-8"),
+            headers={
+                "Content-Type": "application/soap+xml; charset=utf-8"
+            },
+            timeout=TIMEOUT
+        )
+
+        print("[ONVIF] HTTP:", resposta.status_code)
+
+        if resposta.status_code != 200:
+            print("[ONVIF] Resposta:", resposta.text[:400])
+            return None
+
+        raiz = ET.fromstring(resposta.content)
+        uri = None
+
+        for elemento in raiz.iter():
+            if elemento.tag.endswith("Uri") and elemento.text:
+                uri = elemento.text.strip()
+                break
+
+        if not uri:
+            print("[ONVIF] URI RTSP não encontrada.")
+            print(resposta.text[:400])
+            return None
+
+        partes = urlsplit(uri)
+
+        print("[ONVIF] URI RTSP encontrada!")
+        print("[ONVIF] Protocolo:", partes.scheme)
+        print("[ONVIF] Host:", partes.hostname)
+        print("[ONVIF] Porta:", partes.port or 554)
+        print("[ONVIF] Caminho:", partes.path)
+
+        if partes.username or partes.password:
+            print("[ONVIF] URI contém informações de autenticação.")
+        else:
+            print("[ONVIF] URI sem credenciais.")
+
+        return uri
+
+    except requests.exceptions.Timeout:
+        print("[ONVIF] Tempo esgotado.")
+    except requests.exceptions.ConnectionError:
+        print("[ONVIF] Conexão recusada ou indisponível.")
+    except ET.ParseError:
+        print("[ONVIF] Resposta XML inválida.")
+    except Exception as erro:
+        print("[ONVIF] ERRO:", erro)
+
+    return None
+
+
+def testar(ip):
+    return get_stream_uri(ip)
+
+
+if __name__ == "__main__":
+    cameras = sys.argv[1:] or ["192.168.1.3", "192.168.1.135"]
+
+    print("WS ICSEE LAB - TESTE ONVIF")
+
+    for camera in cameras:
+        get_stream_uri(camera)
+
+    print("\nANÁLISE FINALIZADA.")
+PY
+
+cat > scripts/ws-auto-capture.py <<'PY'
 #!/usr/bin/env python3
 
 import os
@@ -6,15 +126,19 @@ import json
 import socket
 import ipaddress
 import subprocess
+import importlib.util
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 BASE = os.path.expanduser("~/WS-TERMUX-LAB")
 PORTS = [5555, 554, 8554]
 TIMEOUT = 0.6
+ONVIF_FILE = os.path.join(BASE, "cameras/modules/onvif_uri.py")
+
 
 def documents_dir():
     path = os.path.expanduser("~/storage/shared/Documents")
+
     if os.path.isdir(path):
         return os.path.join(path, "WS-CAPTURES")
 
@@ -22,20 +146,26 @@ def documents_dir():
     print("Execute no Termux: termux-setup-storage")
     return os.path.join(BASE, "capture", "WS-CAPTURES")
 
+
 OUT = documents_dir()
 os.makedirs(OUT, exist_ok=True)
+
 
 def run(args, timeout=15):
     try:
         return subprocess.run(
-            args, capture_output=True, text=True,
+            args,
+            capture_output=True,
+            text=True,
             timeout=timeout
         )
     except Exception:
         return None
 
+
 def get_network():
     result = run(["ip", "-o", "-4", "addr", "show"])
+
     if not result:
         return None, None
 
@@ -44,6 +174,7 @@ def get_network():
             continue
 
         match = re.search(r"inet ([0-9.]+/\d+)", line)
+
         if not match:
             continue
 
@@ -53,7 +184,6 @@ def get_network():
         if not interface.ip.is_private:
             continue
 
-        # Limita a descoberta a no máximo 254 endereços.
         if network.prefixlen < 24:
             network = ipaddress.ip_network(
                 f"{interface.ip}/24", strict=False
@@ -63,12 +193,14 @@ def get_network():
 
     return None, None
 
+
 def check_port(ip, port):
     try:
         with socket.create_connection((str(ip), port), TIMEOUT):
             return port
     except OSError:
         return None
+
 
 def scan_host(ip):
     found = []
@@ -78,8 +210,10 @@ def scan_host(ip):
             pool.submit(check_port, ip, port)
             for port in PORTS
         ]
+
         for future in as_completed(futures):
             port = future.result()
+
             if port:
                 found.append(port)
 
@@ -96,6 +230,7 @@ def scan_host(ip):
         }
 
     return None
+
 
 def discover():
     local_ip, network = get_network()
@@ -117,15 +252,12 @@ def discover():
             if str(ip) != local_ip
         }
 
-        total = len(futures)
-        done = 0
-
         for future in as_completed(futures):
-            done += 1
             result = future.result()
 
             if result:
                 devices.append(result)
+
                 print(
                     f"[ENCONTRADO] {result['ip']} "
                     f"| Portas: {result['ports']} "
@@ -134,6 +266,16 @@ def discover():
 
     print(f"\n[SCAN] Finalizado. {len(devices)} dispositivo(s).")
     return devices
+
+
+def shutil_which(command):
+    from shutil import which
+    return which(command)
+
+
+def stamp():
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
 
 def adb_capture(device):
     ip = device["ip"]
@@ -153,6 +295,7 @@ def adb_capture(device):
     print(result.stdout.strip())
 
     status = run(["adb", "devices"], timeout=10)
+
     if not status or not any(
         line.startswith(serial) and "\tdevice" in line
         for line in status.stdout.splitlines()
@@ -195,8 +338,10 @@ def adb_capture(device):
 
     if not pull or pull.returncode != 0:
         print("[ADB] Falha ao copiar o arquivo.")
+
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
         return None
 
     try:
@@ -211,20 +356,23 @@ def adb_capture(device):
         )
 
         if not valid:
-            print("[ERRO] PNG inválido ou incompleto. Arquivo descartado.")
+            print("[ERRO] PNG inválido ou incompleto.")
             os.remove(temp_path)
             return None
 
         os.replace(temp_path, final_path)
-        print(f"[OK] PNG validado e copiado: {final_path}")
+
+        print(f"[OK] PNG validado: {final_path}")
         print(f"[OK] Tamanho: {len(data)} bytes")
 
         return final_path
 
     except Exception as error:
         print("[ERRO] Validação:", error)
+
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
         return None
 
     finally:
@@ -232,20 +380,37 @@ def adb_capture(device):
             ["adb", "-s", serial, "shell", "rm", "-f", remote],
             timeout=10
         )
-def shutil_which(command):
-    from shutil import which
-    return which(command)
 
-def stamp():
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
 
-def rtsp_capture(device, port):
+def onvif_lookup(ip):
+    if not os.path.isfile(ONVIF_FILE):
+        print("[ONVIF] Módulo não encontrado:", ONVIF_FILE)
+        return None
+
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "ws_onvif_uri", ONVIF_FILE
+        )
+
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        return module.get_stream_uri(ip)
+
+    except Exception as error:
+        print("[ONVIF] Falha ao carregar módulo:", error)
+        return None
+
+
+def rtsp_capture(device, port, url=None):
     ip = device["ip"]
 
     print(f"\n[RTSP] Serviço encontrado em {ip}:{port}")
-    url = input(
-        "Cole a URL RTSP completa (Enter para ignorar): "
-    ).strip()
+
+    if not url:
+        url = input(
+            "Cole a URL RTSP completa (Enter para ignorar): "
+        ).strip()
 
     if not url:
         return None
@@ -285,6 +450,7 @@ def rtsp_capture(device, port):
     print("[RTSP] Não foi possível obter imagem.")
     return None
 
+
 def save_report(devices, captures):
     report = {
         "data": datetime.now().isoformat(timespec="seconds"),
@@ -299,18 +465,20 @@ def save_report(devices, captures):
 
     print(f"\n[RELATÓRIO] {path}")
 
+
 def main():
     print("""
 ========================================
           WS AUTO CAPTURE
 ========================================
-Descoberta ADB e RTSP na rede local
+Descoberta ADB, RTSP e consulta ONVIF
 Capturas salvas em Documentos
 ========================================
 """)
 
     if not shutil_which("adb"):
         print("[AVISO] ADB não está disponível.")
+
     if not shutil_which("ffmpeg"):
         print("[AVISO] FFmpeg não está disponível.")
 
@@ -331,20 +499,47 @@ Capturas salvas em Documentos
 
         if 5555 in device["ports"]:
             answer = input("Tentar captura da TV via ADB? (s/N): ")
+
             if answer.lower() == "s":
                 result = adb_capture(device)
+
                 if result:
                     captures.append(result)
 
         for port in device["ports"]:
-            if port in (554, 8554):
+            if port not in (554, 8554):
+                continue
+
+            answer = input(
+                f"\nConsultar ONVIF em {device['ip']}? (s/N): "
+            )
+
+            uri = None
+
+            if answer.lower() == "s":
+                uri = onvif_lookup(device["ip"])
+
+            if uri:
+                print("[ONVIF] URI obtida. Usar para captura?")
+                use_uri = input("(s/N): ")
+
+                if use_uri.lower() == "s":
+                    result = rtsp_capture(device, port, uri)
+                else:
+                    result = None
+            else:
+                print("[RTSP] ONVIF não forneceu uma URI.")
                 answer = input(
-                    f"Testar câmera RTSP na porta {port}? (s/N): "
+                    "Deseja informar a URL RTSP manualmente? (s/N): "
                 )
+
                 if answer.lower() == "s":
                     result = rtsp_capture(device, port)
-                    if result:
-                        captures.append(result)
+                else:
+                    result = None
+
+            if result:
+                captures.append(result)
 
     save_report(devices, captures)
 
@@ -354,5 +549,17 @@ Capturas salvas em Documentos
     print(f"Diretório: {OUT}")
     print("========================================")
 
+
 if __name__ == "__main__":
     main()
+PY
+
+chmod +x scripts/ws-auto-capture.py
+chmod +x cameras/modules/onvif_uri.py
+
+python -m py_compile scripts/ws-auto-capture.py cameras/modules/onvif_uri.py || exit 1
+
+echo
+echo "[OK] WS AUTO CAPTURE atualizado."
+echo "[OK] Módulo ONVIF integrado."
+echo "[OK] Sintaxe dos dois arquivos validada."
