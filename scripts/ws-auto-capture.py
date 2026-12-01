@@ -143,8 +143,8 @@ def adb_capture(device):
         print("[ADB] Comando adb não encontrado.")
         return None
 
-    print(f"\n[ADB] Tentando conexão com {serial}")
-    result = run(["adb", "connect", serial], timeout=12)
+    print(f"\n[ADB] Conectando a {serial}...")
+    result = run(["adb", "connect", serial], timeout=15)
 
     if not result:
         print("[ADB] Falha na conexão.")
@@ -152,7 +152,7 @@ def adb_capture(device):
 
     print(result.stdout.strip())
 
-    status = run(["adb", "devices"])
+    status = run(["adb", "devices"], timeout=10)
     if not status or not any(
         line.startswith(serial) and "\tdevice" in line
         for line in status.stdout.splitlines()
@@ -161,28 +161,77 @@ def adb_capture(device):
         return None
 
     filename = f"TV_{ip}_{stamp()}.png"
-    path = os.path.join(OUT, filename)
+    remote = f"/sdcard/Download/{filename}"
+    final_path = os.path.join(OUT, filename)
+    temp_path = final_path + ".part"
+
+    print("[ADB] Capturando diretamente no armazenamento da TV...")
+
+    mkdir_result = run(
+        ["adb", "-s", serial, "shell", "mkdir", "-p",
+         "/sdcard/Download"],
+        timeout=10
+    )
+
+    if not mkdir_result or mkdir_result.returncode != 0:
+        print("[ADB] Não foi possível preparar a pasta na TV.")
+        return None
+
+    capture = run(
+        ["adb", "-s", serial, "shell", "screencap", "-p", remote],
+        timeout=25
+    )
+
+    if not capture or capture.returncode != 0:
+        print("[ADB] Falha ao capturar a tela na TV.")
+        return None
+
+    print("[ADB] Captura feita. Copiando para o celular...")
+
+    pull = run(
+        ["adb", "-s", serial, "pull", remote, temp_path],
+        timeout=30
+    )
+
+    if not pull or pull.returncode != 0:
+        print("[ADB] Falha ao copiar o arquivo.")
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        return None
 
     try:
-        with open(path, "wb") as image:
-            capture = subprocess.run(
-                ["adb", "-s", serial, "exec-out", "screencap", "-p"],
-                stdout=image,
-                stderr=subprocess.DEVNULL,
-                timeout=20
-            )
+        with open(temp_path, "rb") as image:
+            data = image.read()
 
-        if capture.returncode == 0 and os.path.getsize(path) > 100:
-            print(f"[CAPTURA] Salva: {path}")
-            return path
+        valid = (
+            len(data) > 100
+            and data.startswith(b"\x89PNG\r\n\x1a\n")
+            and data[12:16] == b"IHDR"
+            and b"IEND" in data[-20:]
+        )
 
-        os.remove(path)
+        if not valid:
+            print("[ERRO] PNG inválido ou incompleto. Arquivo descartado.")
+            os.remove(temp_path)
+            return None
+
+        os.replace(temp_path, final_path)
+        print(f"[OK] PNG validado e copiado: {final_path}")
+        print(f"[OK] Tamanho: {len(data)} bytes")
+
+        return final_path
 
     except Exception as error:
-        print("[ADB] Erro na captura:", error)
+        print("[ERRO] Validação:", error)
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        return None
 
-    return None
-
+    finally:
+        run(
+            ["adb", "-s", serial, "shell", "rm", "-f", remote],
+            timeout=10
+        )
 def shutil_which(command):
     from shutil import which
     return which(command)
