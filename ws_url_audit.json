@@ -1,0 +1,12 @@
+[
+    {
+        "url": "https://clubegrendene.com.br/login",
+        "date": "2026-12-02T12:08:29.218493",
+        "findings": [],
+        "http_status": 200,
+        "cloudflare": false,
+        "server": "Google Frontend",
+        "forms": 4,
+        "parameters": []
+    }
+]
