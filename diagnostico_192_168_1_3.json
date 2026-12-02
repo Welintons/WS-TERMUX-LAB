@@ -1,0 +1,12 @@
+{
+  "camera": "192.168.1.3",
+  "timestamp": "2026-12-02T18:02:39.727658",
+  "checks": {
+    "device_error": "HTTPConnectionPool(host='192.168.1.3', port=8899): Max retries exceeded with url: /onvif/device_service (Caused by NewConnectionError(\"HTTPConnection(host='192.168.1.3', port=8899): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+    "capabilities_error": "HTTPConnectionPool(host='192.168.1.3', port=8899): Max retries exceeded with url: /onvif/device_service (Caused by NewConnectionError(\"HTTPConnection(host='192.168.1.3', port=8899): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+    "profiles_error": "HTTPConnectionPool(host='192.168.1.3', port=8899): Max retries exceeded with url: /onvif/media_service (Caused by NewConnectionError(\"HTTPConnection(host='192.168.1.3', port=8899): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+    "ptz_nodes_error": "HTTPConnectionPool(host='192.168.1.3', port=8899): Max retries exceeded with url: /onvif/ptz_service (Caused by NewConnectionError(\"HTTPConnection(host='192.168.1.3', port=8899): Failed to establish a new connection: [Errno 111] Connection refused\"))",
+    "positions": [],
+    "limits_error": "HTTPConnectionPool(host='192.168.1.3', port=8899): Max retries exceeded with url: /onvif/ptz_service (Caused by NewConnectionError(\"HTTPConnection(host='192.168.1.3', port=8899): Failed to establish a new connection: [Errno 111] Connection refused\"))"
+  }
+}
