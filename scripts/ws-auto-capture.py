@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 
 import os
@@ -7,31 +8,45 @@ import socket
 import ipaddress
 import subprocess
 import importlib.util
+import shutil
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+# ============================================================
+# WS AUTO CAPTURE - HYBRID
+# CÂMERAS RTSP/ONVIF + TV ANDROID ADB
+# ============================================================
+
 BASE = os.path.expanduser("~/WS-TERMUX-LAB")
-PORTS = [5555, 554, 8554]
-TIMEOUT = 0.6
-ONVIF_FILE = os.path.join(BASE, "cameras/modules/onvif_uri.py")
 
+ONVIF_FILE = os.path.join(
+    BASE, "cameras/modules/onvif_uri.py"
+)
 
-def documents_dir():
-    path = os.path.expanduser("~/storage/shared/Documents")
+PORTS = [5555, 554, 8554, 8899]
 
-    if os.path.isdir(path):
-        return os.path.join(path, "WS-CAPTURES")
+TIMEOUT = 0.8
+MAX_WORKERS = 48
 
-    print("\n[AVISO] Armazenamento compartilhado não configurado.")
-    print("Execute no Termux: termux-setup-storage")
-    return os.path.join(BASE, "capture", "WS-CAPTURES")
+SHARED = os.path.expanduser(
+    "~/storage/shared/Documents"
+)
 
+if os.path.isdir(SHARED):
+    OUT = os.path.join(SHARED, "WS-CAPTURES")
+else:
+    OUT = os.path.join(BASE, "capture", "WS-CAPTURES")
 
-OUT = documents_dir()
 os.makedirs(OUT, exist_ok=True)
 
+RUN_ID = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-def run(args, timeout=15):
+
+# ============================================================
+# UTILITÁRIOS
+# ============================================================
+
+def run(args, timeout=25):
     try:
         return subprocess.run(
             args,
@@ -39,34 +54,62 @@ def run(args, timeout=15):
             text=True,
             timeout=timeout
         )
-    except Exception:
-        return None
+    except subprocess.TimeoutExpired:
+        print("[TIMEOUT]", args[0])
+    except Exception as error:
+        print("[ERRO]", error)
 
+    return None
+
+
+def stamp():
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def valid_file(path, minimum=100):
+    return (
+        os.path.isfile(path)
+        and os.path.getsize(path) > minimum
+    )
+
+
+# ============================================================
+# REDE
+# ============================================================
 
 def get_network():
+
     result = run(["ip", "-o", "-4", "addr", "show"])
 
     if not result:
         return None, None
 
     for line in result.stdout.splitlines():
+
         if " lo " in line:
             continue
 
-        match = re.search(r"inet ([0-9.]+/\d+)", line)
+        match = re.search(
+            r"inet ([0-9.]+/\d+)",
+            line
+        )
 
         if not match:
             continue
 
-        interface = ipaddress.ip_interface(match.group(1))
-        network = interface.network
+        interface = ipaddress.ip_interface(
+            match.group(1)
+        )
 
         if not interface.ip.is_private:
             continue
 
+        network = interface.network
+
         if network.prefixlen < 24:
             network = ipaddress.ip_network(
-                f"{interface.ip}/24", strict=False
+                f"{interface.ip}/24",
+                strict=False
             )
 
         return str(interface.ip), network
@@ -75,57 +118,73 @@ def get_network():
 
 
 def check_port(ip, port):
+
     try:
-        with socket.create_connection((str(ip), port), TIMEOUT):
+        with socket.create_connection(
+            (str(ip), port),
+            timeout=TIMEOUT
+        ):
             return port
+
     except OSError:
         return None
 
 
 def scan_host(ip):
+
     found = []
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+
         futures = [
             pool.submit(check_port, ip, port)
             for port in PORTS
         ]
 
         for future in as_completed(futures):
+
             port = future.result()
 
             if port:
                 found.append(port)
 
-    if found:
-        try:
-            hostname = socket.gethostbyaddr(str(ip))[0]
-        except Exception:
-            hostname = "Desconhecido"
+    if not found:
+        return None
 
-        return {
-            "ip": str(ip),
-            "hostname": hostname,
-            "ports": sorted(found)
-        }
+    try:
+        hostname = socket.gethostbyaddr(
+            str(ip)
+        )[0]
+    except Exception:
+        hostname = "Desconhecido"
 
-    return None
+    return {
+        "ip": str(ip),
+        "hostname": hostname,
+        "ports": sorted(found),
+        "tipo": [],
+        "status": "Encontrado"
+    }
 
 
 def discover():
+
     local_ip, network = get_network()
 
     if not network:
-        print("[ERRO] Não consegui identificar a rede local.")
+        print("[ERRO] Rede local não identificada.")
         return []
 
-    print(f"\n[REDE] Interface IP: {local_ip}")
-    print(f"[REDE] Faixa: {network}")
-    print("[SCAN] Verificando portas ADB e RTSP...")
+    print("\n[REDE]", local_ip)
+    print("[FAIXA]", network)
+    print("[SCAN] Procurando dispositivos...")
 
     devices = []
 
-    with ThreadPoolExecutor(max_workers=48) as pool:
+    with ThreadPoolExecutor(
+        max_workers=MAX_WORKERS
+    ) as pool:
+
         futures = {
             pool.submit(scan_host, ip): ip
             for ip in network.hosts()
@@ -133,98 +192,217 @@ def discover():
         }
 
         for future in as_completed(futures):
-            result = future.result()
+
+            try:
+                result = future.result()
+            except Exception:
+                continue
 
             if result:
                 devices.append(result)
 
                 print(
                     f"[ENCONTRADO] {result['ip']} "
-                    f"| Portas: {result['ports']} "
-                    f"| {result['hostname']}"
+                    f"| PORTAS {result['ports']}"
                 )
 
-    print(f"\n[SCAN] Finalizado. {len(devices)} dispositivo(s).")
+    devices.sort(key=lambda item: ipaddress.ip_address(item["ip"]))
+
+    print(
+        f"\n[SCAN] {len(devices)} dispositivo(s) encontrados."
+    )
+
     return devices
 
 
-def shutil_which(command):
-    from shutil import which
-    return which(command)
+# ============================================================
+# ONVIF
+# ============================================================
 
+def load_onvif():
 
-def stamp():
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
-
-
-def adb_capture(device):
-    ip = device["ip"]
-    serial = f"{ip}:5555"
-
-    if not shutil_which("adb"):
-        print("[ADB] Comando adb não encontrado.")
-        return None
-
-    print(f"\n[ADB] Conectando a {serial}...")
-    result = run(["adb", "connect", serial], timeout=15)
-
-    if not result:
-        print("[ADB] Falha na conexão.")
-        return None
-
-    print(result.stdout.strip())
-
-    status = run(["adb", "devices"], timeout=10)
-
-    if not status or not any(
-        line.startswith(serial) and "\tdevice" in line
-        for line in status.stdout.splitlines()
-    ):
-        print("[ADB] Dispositivo não autorizado ou indisponível.")
-        return None
-
-    filename = f"TV_{ip}_{stamp()}.png"
-    remote = f"/sdcard/Download/{filename}"
-    final_path = os.path.join(OUT, filename)
-    temp_path = final_path + ".part"
-
-    print("[ADB] Capturando diretamente no armazenamento da TV...")
-
-    mkdir_result = run(
-        ["adb", "-s", serial, "shell", "mkdir", "-p",
-         "/sdcard/Download"],
-        timeout=10
-    )
-
-    if not mkdir_result or mkdir_result.returncode != 0:
-        print("[ADB] Não foi possível preparar a pasta na TV.")
-        return None
-
-    capture = run(
-        ["adb", "-s", serial, "shell", "screencap", "-p", remote],
-        timeout=25
-    )
-
-    if not capture or capture.returncode != 0:
-        print("[ADB] Falha ao capturar a tela na TV.")
-        return None
-
-    print("[ADB] Captura feita. Copiando para o celular...")
-
-    pull = run(
-        ["adb", "-s", serial, "pull", remote, temp_path],
-        timeout=30
-    )
-
-    if not pull or pull.returncode != 0:
-        print("[ADB] Falha ao copiar o arquivo.")
-
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-
+    if not os.path.isfile(ONVIF_FILE):
+        print("[ONVIF] Módulo não encontrado.")
         return None
 
     try:
+        spec = importlib.util.spec_from_file_location(
+            "ws_onvif_uri",
+            ONVIF_FILE
+        )
+
+        if not spec or not spec.loader:
+            return None
+
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        return module
+
+    except Exception as error:
+        print("[ONVIF] Erro ao carregar:", error)
+        return None
+
+
+def onvif_lookup(module, ip):
+
+    if not module:
+        return None
+
+    print(f"\n[ONVIF] Consultando {ip}:8899")
+
+    try:
+        return module.get_stream_uri(ip, 8899)
+
+    except Exception as error:
+        print("[ONVIF] Falha:", error)
+        return None
+
+
+# ============================================================
+# CAPTURA RTSP
+# ============================================================
+
+def rtsp_capture(device, uri):
+
+    ip = device["ip"]
+
+    if not uri or not uri.lower().startswith("rtsp://"):
+        return None
+
+    if not shutil.which("ffmpeg"):
+        print("[RTSP] FFmpeg não encontrado.")
+        return None
+
+    filename = f"CAM_{ip}_{RUN_ID}.jpg"
+
+    final_path = os.path.join(OUT, filename)
+    temp_path = final_path + ".part.jpg"
+
+    print(f"[RTSP] Capturando {ip}...")
+
+    result = run([
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-rtsp_transport", "tcp",
+        "-i", uri,
+        "-frames:v", "1",
+        "-q:v", "2",
+        "-y", temp_path
+    ], timeout=40)
+
+    if (
+        result
+        and result.returncode == 0
+        and valid_file(temp_path)
+    ):
+
+        os.replace(temp_path, final_path)
+
+        print("[OK] IMAGEM RTSP:", final_path)
+
+        return final_path
+
+    if os.path.exists(temp_path):
+        os.remove(temp_path)
+
+    print("[RTSP] Não foi possível capturar", ip)
+
+    return None
+
+
+# ============================================================
+# CAPTURA ADB
+# ============================================================
+
+def adb_capture(device):
+
+    ip = device["ip"]
+    serial = f"{ip}:5555"
+
+    if not shutil.which("adb"):
+        print("[ADB] ADB não encontrado.")
+        return None
+
+    print(f"\n[ADB] Conectando {serial}...")
+
+    connection = run(
+        ["adb", "connect", serial],
+        timeout=15
+    )
+
+    if connection:
+        print("[ADB]", connection.stdout.strip())
+
+    status = run(
+        ["adb", "devices"],
+        timeout=10
+    )
+
+    if not status:
+        return None
+
+    authorized = False
+
+    for line in status.stdout.splitlines():
+
+        parts = line.split()
+
+        if len(parts) >= 2 and parts[0] == serial:
+
+            if parts[1] == "device":
+                authorized = True
+
+            elif parts[1] == "unauthorized":
+                print("[ADB] Autorização pendente na TV.")
+
+            elif parts[1] == "offline":
+                print("[ADB] Dispositivo offline.")
+
+    if not authorized:
+        print("[ADB] Não autorizado. Ignorando.")
+        return None
+
+    filename = f"TV_{ip}_{RUN_ID}.png"
+
+    final_path = os.path.join(OUT, filename)
+    temp_path = final_path + ".part"
+
+    remote = f"/sdcard/Download/{filename}"
+
+    print("[ADB] Capturando tela...")
+
+    try:
+
+        mkdir = run([
+            "adb", "-s", serial,
+            "shell", "mkdir", "-p",
+            "/sdcard/Download"
+        ])
+
+        if not mkdir or mkdir.returncode != 0:
+            return None
+
+        capture = run([
+            "adb", "-s", serial,
+            "shell", "screencap", "-p",
+            remote
+        ], timeout=25)
+
+        if not capture or capture.returncode != 0:
+            print("[ADB] Falha no screencap.")
+            return None
+
+        pull = run([
+            "adb", "-s", serial,
+            "pull", remote, temp_path
+        ], timeout=30)
+
+        if not pull or pull.returncode != 0:
+            print("[ADB] Falha na transferência.")
+            return None
+
         with open(temp_path, "rb") as image:
             data = image.read()
 
@@ -236,199 +414,234 @@ def adb_capture(device):
         )
 
         if not valid:
-            print("[ERRO] PNG inválido ou incompleto.")
-            os.remove(temp_path)
+            print("[ADB] PNG inválido.")
             return None
 
         os.replace(temp_path, final_path)
 
-        print(f"[OK] PNG validado: {final_path}")
-        print(f"[OK] Tamanho: {len(data)} bytes")
+        print("[OK] PRINT ADB:", final_path)
 
         return final_path
 
     except Exception as error:
-        print("[ERRO] Validação:", error)
+        print("[ADB] Erro:", error)
+        return None
+
+    finally:
 
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-        return None
-
-    finally:
-        run(
-            ["adb", "-s", serial, "shell", "rm", "-f", remote],
-            timeout=10
-        )
+        run([
+            "adb", "-s", serial,
+            "shell", "rm", "-f", remote
+        ], timeout=10)
 
 
-def onvif_lookup(ip):
-    if not os.path.isfile(ONVIF_FILE):
-        print("[ONVIF] Módulo não encontrado:", ONVIF_FILE)
-        return None
+# ============================================================
+# PROCESSAMENTO AUTOMÁTICO
+# ============================================================
 
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "ws_onvif_uri", ONVIF_FILE
-        )
+def process_device(device, onvif_module):
 
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        return module.get_stream_uri(ip)
-
-    except Exception as error:
-        print("[ONVIF] Falha ao carregar módulo:", error)
-        return None
-
-
-def rtsp_capture(device, port, url=None):
     ip = device["ip"]
+    ports = device["ports"]
 
-    print(f"\n[RTSP] Serviço encontrado em {ip}:{port}")
+    captures = []
 
-    if not url:
-        url = input(
-            "Cole a URL RTSP completa (Enter para ignorar): "
-        ).strip()
+    print("\n" + "=" * 45)
+    print("[DISPOSITIVO]", ip)
+    print("[PORTAS]", ports)
 
-    if not url:
-        return None
+    # ADB
+    if 5555 in ports:
 
-    if not url.lower().startswith("rtsp://"):
-        print("[RTSP] URL inválida.")
-        return None
+        device["tipo"].append("ANDROID_ADB")
 
-    if not shutil_which("ffmpeg"):
-        print("[RTSP] FFmpeg não encontrado.")
-        return None
+        print("[IDENTIFICAÇÃO] Possível TV Android.")
 
-    filename = f"CAM_{ip}_{stamp()}.jpg"
-    path = os.path.join(OUT, filename)
+        result = adb_capture(device)
 
-    print("[RTSP] Tentando capturar um frame...")
+        if result:
+            captures.append({
+                "tipo": "ADB",
+                "arquivo": result
+            })
 
-    result = run([
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel", "error",
-        "-rtsp_transport", "tcp",
-        "-i", url,
-        "-frames:v", "1",
-        "-q:v", "2",
-        "-y", path
-    ], timeout=30)
+    # Câmera / ONVIF / RTSP
+    camera_ports = [p for p in ports if p in (554, 8554, 8899)]
 
-    if result and result.returncode == 0:
-        if os.path.isfile(path) and os.path.getsize(path) > 100:
-            print(f"[CAPTURA] Salva: {path}")
-            return path
+    if camera_ports:
 
-    if os.path.exists(path):
-        os.remove(path)
+        device["tipo"].append("CAMERA")
 
-    print("[RTSP] Não foi possível obter imagem.")
-    return None
+        print("[IDENTIFICAÇÃO] Serviço de câmera possível.")
+
+        # Tenta ONVIF mesmo quando 8899 não respondeu
+        # mas outra porta de câmera foi encontrada.
+        uri = onvif_lookup(onvif_module, ip)
+
+        if uri:
+
+            result = rtsp_capture(device, uri)
+
+            if result:
+                captures.append({
+                    "tipo": "RTSP",
+                    "arquivo": result
+                })
+
+        else:
+            print(
+                "[CAMERA] URI não obtida pelo ONVIF."
+            )
+
+            print(
+                "[CAMERA] RTSP aberto não garante "
+                "que o endereço do stream seja conhecido."
+            )
+
+    if not device["tipo"]:
+        device["tipo"].append("SERVICO_DESCONHECIDO")
+
+    device["capturas"] = captures
+
+    if captures:
+        device["status"] = "Captura realizada"
+    else:
+        device["status"] = "Sem captura"
+
+    return device
 
 
-def save_report(devices, captures):
+# ============================================================
+# RELATÓRIO
+# ============================================================
+
+def save_report(devices):
+
+    captures = []
+
+    for device in devices:
+        captures.extend([
+            {
+                "ip": device["ip"],
+                **capture
+            }
+            for capture in device.get("capturas", [])
+        ])
+
     report = {
-        "data": datetime.now().isoformat(timespec="seconds"),
+        "data": datetime.now().isoformat(
+            timespec="seconds"
+        ),
+        "total_dispositivos": len(devices),
+        "total_capturas": len(captures),
         "dispositivos": devices,
         "capturas": captures
     }
 
-    path = os.path.join(OUT, f"RELATORIO_{stamp()}.json")
+    path = os.path.join(
+        OUT,
+        f"RELATORIO_{RUN_ID}.json"
+    )
 
-    with open(path, "w") as file:
-        json.dump(report, file, indent=2, ensure_ascii=False)
+    with open(
+        path,
+        "w",
+        encoding="utf-8"
+    ) as file:
 
-    print(f"\n[RELATÓRIO] {path}")
+        json.dump(
+            report,
+            file,
+            indent=2,
+            ensure_ascii=False
+        )
 
+    print("\n[RELATÓRIO]", path)
+
+
+# ============================================================
+# MAIN
+# ============================================================
 
 def main():
+
     print("""
-========================================
-          WS AUTO CAPTURE
-========================================
-Descoberta ADB, RTSP e consulta ONVIF
-Capturas salvas em Documentos
-========================================
+============================================
+          WS AUTO CAPTURE HYBRID
+============================================
+    DESCOBERTA DE DISPOSITIVOS
+    CAPTURA DE CÂMERAS RTSP
+    CAPTURA DE TV ANDROID ADB
+    SALVAMENTO AUTOMÁTICO
+============================================
 """)
 
-    if not shutil_which("adb"):
-        print("[AVISO] ADB não está disponível.")
+    if not shutil.which("adb"):
+        print("[AVISO] ADB indisponível.")
 
-    if not shutil_which("ffmpeg"):
-        print("[AVISO] FFmpeg não está disponível.")
+    if not shutil.which("ffmpeg"):
+        print("[AVISO] FFmpeg indisponível.")
+
+    onvif_module = load_onvif()
 
     devices = discover()
 
     if not devices:
-        input("\nNenhum serviço encontrado. ENTER para sair.")
+        print("[FINAL] Nenhum dispositivo encontrado.")
         return
 
-    captures = []
+    print("\n[PROCESSAMENTO] Iniciando capturas automáticas.")
 
-    for index, device in enumerate(devices, 1):
-        print(
-            f"\n[{index}] {device['ip']} "
-            f"| {device['hostname']} "
-            f"| {device['ports']}"
-        )
+    processed = []
 
-        if 5555 in device["ports"]:
-            answer = input("Tentar captura da TV via ADB? (s/N): ")
+    for device in devices:
 
-            if answer.lower() == "s":
-                result = adb_capture(device)
-
-                if result:
-                    captures.append(result)
-
-        for port in device["ports"]:
-            if port not in (554, 8554):
-                continue
-
-            answer = input(
-                f"\nConsultar ONVIF em {device['ip']}? (s/N): "
+        try:
+            result = process_device(
+                device,
+                onvif_module
             )
 
-            uri = None
+            processed.append(result)
 
-            if answer.lower() == "s":
-                uri = onvif_lookup(device["ip"])
+        except Exception as error:
+            print("[ERRO DISPOSITIVO]", device["ip"], error)
+            device["status"] = "Erro de processamento"
+            processed.append(device)
 
-            if uri:
-                print("[ONVIF] URI obtida. Usar para captura?")
-                use_uri = input("(s/N): ")
+    save_report(processed)
 
-                if use_uri.lower() == "s":
-                    result = rtsp_capture(device, port, uri)
-                else:
-                    result = None
-            else:
-                print("[RTSP] ONVIF não forneceu uma URI.")
-                answer = input(
-                    "Deseja informar a URL RTSP manualmente? (s/N): "
-                )
+    total = sum(
+        len(d.get("capturas", []))
+        for d in processed
+    )
 
-                if answer.lower() == "s":
-                    result = rtsp_capture(device, port)
-                else:
-                    result = None
+    print("""
+============================================
+                 RESULTADO
+============================================
+""")
 
-            if result:
-                captures.append(result)
+    print("Dispositivos encontrados:", len(processed))
+    print("Capturas realizadas:", total)
 
-    save_report(devices, captures)
+    for device in processed:
 
-    print("\n========================================")
-    print(f"Dispositivos encontrados: {len(devices)}")
-    print(f"Capturas realizadas: {len(captures)}")
-    print(f"Diretório: {OUT}")
-    print("========================================")
+        print(
+            device["ip"],
+            "|",
+            device["tipo"],
+            "|",
+            device["status"]
+        )
+
+    print("\n[ARQUIVOS]", OUT)
+    print("[FINAL] Execução concluída.")
 
 
 if __name__ == "__main__":
     main()
+
